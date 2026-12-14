@@ -17,7 +17,7 @@
 #include <string>
 #include <vector>
 
-#include "utils.hpp"
+#include "netscan_utils.hpp"
 
 namespace netscan {
 
@@ -101,6 +101,11 @@ bool parse_netlink_message(struct nlmsghdr* hdr, std::vector<ArpEntry>& entries,
         return true;  // Continue loop
     }
 
+    constexpr unsigned int min_neigh_msg_len = NLMSG_LENGTH(sizeof(struct ndmsg));
+    if (hdr->nlmsg_len < min_neigh_msg_len) {
+        return true;  // Continue loop, message too short to contain ndmsg
+    }
+
     auto* ndm =
         reinterpret_cast<struct ndmsg*>(NLMSG_DATA(hdr));  // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
     if (ndm->ndm_family != AF_INET) {
@@ -111,7 +116,7 @@ bool parse_netlink_message(struct nlmsghdr* hdr, std::vector<ArpEntry>& entries,
     std::string mac{"00:00:00:00:00:00"};
 
     struct rtattr* rta = RTM_RTA(ndm);
-    unsigned int const rta_len = hdr->nlmsg_len - NLMSG_LENGTH(sizeof(*ndm));
+    unsigned int const rta_len = hdr->nlmsg_len - min_neigh_msg_len;
 
     parse_netlink_attributes(rta, rta_len, ip_address, mac);
 

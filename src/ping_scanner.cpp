@@ -21,24 +21,26 @@
 #include <utility>
 #include <vector>
 
-#include "utils.hpp"
+#include "netscan_utils.hpp"
 
 namespace netscan {
 
 PingScanner::PingScanner(PingScannerConfig const& config)
     : base_ip_(config.base_ip),
       total_hosts_(config.total_hosts),
-      network_interface_(NetworkInterface::fetch(config.base_ip, static_cast<uint32_t>(config.total_hosts))),
+      network_interface_(
+          NetworkInterface::resolve_egress_interface(config.base_ip, static_cast<uint32_t>(config.total_hosts))),
       payload_len_(config.payload_len),
-      max_probes_(std::min(config.max_probes, config.total_hosts)),
+      max_inflight_probes_(std::min(config.max_probes, config.total_hosts)),
       timeout_ms_(config.timeout_ms),
       send_batch_size_(safe_batch_size(config.send_batch_size, config.total_hosts)),
       recv_batch_size_(safe_batch_size(config.recv_batch_size, config.total_hosts)),
       resolve_dns_(config.resolve_dns),
       result_callback_(config.result_callback),
       packet_buffer_size_(sizeof(IcmpHdr) + sizeof(PingPayload) + payload_len_),
-      probe_table_(max_probes_),
-      host_to_probe_(total_hosts_, -1) {
+      probe_table_(max_inflight_probes_),
+      host_to_probe_(total_hosts_, -1),
+      recorded_hosts_(total_hosts_, 0U) {
     initialize_buffers();
     initialize_socket();
 }
@@ -56,7 +58,7 @@ PingScanner::~PingScanner() {
 PingScanResult PingScanner::run() {
     std::fill(probe_table_.begin(), probe_table_.end(), ProbeInfo{});
     std::fill(host_to_probe_.begin(), host_to_probe_.end(), -1);
-    found_ips_cache_.clear();
+    std::fill(recorded_hosts_.begin(), recorded_hosts_.end(), 0U);
 
     tx_drops_ = 0;
     rx_queue_overflows_ = 0;
@@ -123,7 +125,7 @@ void PingScanner::initialize_socket() {
         throw std::system_error(error, std::generic_category(), "fcntl(F_SETFL)");
     }
 
-    size_t const buffer_probe_count = std::max<size_t>(1, max_probes_);
+    size_t const buffer_probe_count = std::max<size_t>(1, max_inflight_probes_);
     int send_buf_size = static_cast<int>(MAX_RX_PACKET_SIZE * buffer_probe_count);
     int recv_buf_size = static_cast<int>(MAX_RX_PACKET_SIZE * buffer_probe_count);
 
@@ -143,17 +145,6 @@ void PingScanner::initialize_socket() {
     }
 
     int enable{1};
-    if (setsockopt(sock_, SOL_SOCKET, SO_TIMESTAMPNS, &enable, sizeof(enable)) < 0) {
-        int const error{errno};
-        // SO_TIMESTAMPNS is optional. If the kernel or emulation layer (like ARM64 QEMU)
-        // doesn't support it, fall back gracefully rather than hard-crashing.
-        if (error != ENOPROTOOPT && error != EINVAL) {
-            close(sock_);
-            sock_ = -1;
-            throw std::system_error(error, std::generic_category(), "setsockopt(SO_TIMESTAMPNS)");
-        }
-    }
-
     if (setsockopt(sock_, SOL_SOCKET, SO_RXQ_OVFL, &enable, sizeof(enable)) < 0) {
         int const error{errno};
         // SO_RXQ_OVFL is optional. If unsupported by the kernel or emulation layer
@@ -172,7 +163,7 @@ void PingScanner::initialize_socket() {
         throw std::system_error(error, std::generic_category(), "setsockopt(IP_RECVTTL)");
     }
 
-    // NetworkInterface::fetch() identifies when the target range overlaps
+    // NetworkInterface::resolve_egress_interface() identifies when the target range overlaps
     // the local interface's subnet. populate_batch_entries() skips the
     // local network and broadcast addresses in that case, so SO_BROADCAST
     // is not required here.
@@ -279,7 +270,11 @@ int PingScanner::host_index_for_ip(uint32_t ip_address) const {
 }
 
 bool PingScanner::is_host_found(uint32_t ip_address) const {
-    return std::find(found_ips_cache_.begin(), found_ips_cache_.end(), ip_address) != found_ips_cache_.end();
+    int const host_idx = host_index_for_ip(ip_address);
+    if (host_idx < 0) {
+        return false;
+    }
+    return recorded_hosts_[static_cast<size_t>(host_idx)] != 0U;
 }
 
 uint16_t PingScanner::allocate_sequence(uint16_t& next_seq) {
@@ -323,11 +318,6 @@ void PingScanner::extract_control_data(int msg_index, int& ttl, timespec& recv_t
             std::memcpy(&ttl, CMSG_DATA(cmsg), sizeof(ttl));
         }
 
-        if (cmsg->cmsg_level == SOL_SOCKET && cmsg->cmsg_type == SO_TIMESTAMPNS) {
-            std::memcpy(&recv_ts, CMSG_DATA(cmsg), sizeof(timespec));
-            has_recv_ts = true;
-        }
-
         if (cmsg->cmsg_level == SOL_SOCKET && cmsg->cmsg_type == SO_RXQ_OVFL) {
             uint32_t drops{0};
             std::memcpy(&drops, CMSG_DATA(cmsg), sizeof(drops));
@@ -335,9 +325,8 @@ void PingScanner::extract_control_data(int msg_index, int& ttl, timespec& recv_t
         }
     }
 
-    if (!has_recv_ts) {
-        clock_gettime(CLOCK_REALTIME, &recv_ts);  // NOLINT(misc-include-cleaner)
-    }
+    clock_gettime(CLOCK_MONOTONIC, &recv_ts);  // NOLINT(misc-include-cleaner)
+    has_recv_ts = true;
 }
 
 void PingScanner::prepare_single_packet(size_t batch_count, uint32_t target_ip, uint16_t sequence,
@@ -385,15 +374,17 @@ void PingScanner::prepare_single_packet(size_t batch_count, uint32_t target_ip, 
 
 bool PingScanner::populate_batch_entries(size_t& next_host_idx, size_t& active_probes, uint16_t& next_seq,
                                          size_t& batch_count, timespec const& send_ts) {
-    while (next_host_idx < total_hosts_ && active_probes < max_probes_ && batch_count < send_batch_size_) {
+    while (next_host_idx < total_hosts_ && active_probes < max_inflight_probes_ && batch_count < send_batch_size_) {
         if (find_available_probe_slot() < 0) {
             break;
         }
 
         uint32_t const target_ip = base_ip_ + static_cast<uint32_t>(next_host_idx);
 
-        if (network_interface_.is_local &&
-            (target_ip == network_interface_.network_ip || target_ip == network_interface_.broadcast_ip)) {
+        bool const is_network_ip = target_ip == network_interface_.network_ip;
+        bool const is_broadcast_ip =
+            network_interface_.broadcast_ip != 0U && target_ip == network_interface_.broadcast_ip;
+        if (network_interface_.target_overlaps_subnet && (is_network_ip || is_broadcast_ip)) {
             ++next_host_idx;
             continue;
         }
@@ -515,7 +506,7 @@ bool PingScanner::send_batch(size_t& next_host_idx, size_t& active_probes, uint1
     size_t batch_count{0};
 
     timespec send_ts{};
-    clock_gettime(CLOCK_REALTIME, &send_ts);
+    clock_gettime(CLOCK_MONOTONIC, &send_ts);
 
     if (!populate_batch_entries(next_host_idx, active_probes, next_seq, batch_count, send_ts)) {
         if (batch_count == 0) {
@@ -579,7 +570,7 @@ void PingScanner::process_received_packet(int msg_index, timespec const& recv_ts
 
     double const rtt_ms = std::max(0.0, static_cast<double>(diff_ns) / NANOSECONDS_PER_MILLISECOND_D);
 
-    found_ips_cache_.push_back(payload_data.target_ip);
+    recorded_hosts_[static_cast<size_t>(host_idx)] = 1U;
     ++hosts_found;
 
     // Clean up active slot if it was still holding this host
@@ -677,7 +668,7 @@ void PingScanner::receive_responses(size_t& active_probes, size_t& hosts_found,
 
 void PingScanner::reap_timed_out_probes(size_t& active_probes) {
     timespec current_time{};
-    clock_gettime(CLOCK_REALTIME, &current_time);
+    clock_gettime(CLOCK_MONOTONIC, &current_time);
 
     int64_t const timeout_ns = static_cast<int64_t>(timeout_ms_) * NANOSECONDS_PER_MILLISECOND_LL;
 

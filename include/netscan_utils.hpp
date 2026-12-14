@@ -1,5 +1,5 @@
-#ifndef UTILS_HPP
-#define UTILS_HPP
+#ifndef NETSCAN_UTILS_HPP
+#define NETSCAN_UTILS_HPP
 
 #include <algorithm>
 #include <climits>
@@ -52,6 +52,8 @@ inline constexpr bool DEFAULT_RESOLVE_DNS = true;
 // Assume 1500 byte MTU and padded to 2048
 inline constexpr size_t MAX_RX_PACKET_SIZE = 2048;
 
+bool find_egress_ip(uint32_t target_base_ip, uint32_t& out_egress_ip);
+
 struct NetworkInterface {
     std::string name;
     std::string ip;
@@ -62,9 +64,9 @@ struct NetworkInterface {
     uint32_t network_ip{0};
     uint32_t broadcast_ip{0};
 
-    bool is_local{false};
+    bool target_overlaps_subnet{false};
 
-    static NetworkInterface fetch(uint32_t target_base_ip, uint32_t total_hosts);
+    static NetworkInterface resolve_egress_interface(uint32_t target_base_ip, uint32_t total_hosts);
 };
 
 constexpr size_t safe_batch_size(size_t val, size_t max_hosts) {
@@ -80,4 +82,4 @@ std::string resolve_hostname(uint32_t ip_address);
 
 }  // namespace netscan
 
-#endif  // UTILS_HPP
+#endif  //  NETSCAN_UTILS_HPP

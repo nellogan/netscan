@@ -8,7 +8,7 @@
 #include <string>
 #include <vector>
 
-#include "utils.hpp"
+#include "netscan_utils.hpp"
 
 namespace netscan {
 
@@ -60,7 +60,7 @@ class TcpScanner {
 
     uint16_t target_port_{0};
 
-    size_t max_probes_{0};
+    size_t max_inflight_probes_{0};
     uint32_t timeout_ms_{0};
 
     size_t batch_size_{0};
@@ -70,12 +70,16 @@ class TcpScanner {
     TcpScanCallback result_callback_;
 
     std::vector<ProbeInfo> probe_table_;
+    std::vector<uint8_t> recorded_hosts_;
 
     int epoll_fd_{-1};
 
     bool initiate_single_connection(size_t& next_host_idx, size_t& active_probes);
 
     void initiate_connections(size_t& next_host_idx, size_t& active_probes);
+
+    void record_successful_connection(uint32_t dest_ip, double rtt_ms, size_t& hosts_found,
+                                      std::vector<TcpHostResult>& scan_results);
 
     void poll_connections(size_t& active_probes, size_t& hosts_found, std::vector<TcpHostResult>& scan_results);
 
