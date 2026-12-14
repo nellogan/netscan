@@ -37,9 +37,9 @@ constexpr std::array<argp_option, 12> OPTIONS{{
     {"send-batch", 's', "NUM", 0, "Send batch size (default: 4)", 0},
     {"recv-batch", 'r', "NUM", 0, "Receive batch size (default: 128)", 0},
     {"dns", 'd', "0|1", 0, "Enable/Disable reverse DNS resolution (default: 1)", 0},
-    {"local-ip", 'L', nullptr, 0, "Print local LAN IPv4 address and exit", 0},
-    {"broadcast", 'B', nullptr, 0, "Print network broadcast IPv4 address and exit", 0},
-    {"network", 'N', nullptr, 0, "Print network base IPv4 address and exit", 0},
+    {"local-ip", 'L', "DESTINATION_CIDR", OPTION_ARG_OPTIONAL, "Print local LAN IPv4 address and exit", 0},
+    {"broadcast", 'B', "DESTINATION_CIDR", OPTION_ARG_OPTIONAL, "Print network broadcast IPv4 address and exit", 0},
+    {"network", 'N', "DESTINATION_CIDR", OPTION_ARG_OPTIONAL, "Print network base IPv4 address and exit", 0},
     {nullptr, 0, nullptr, 0, nullptr, 0},
 }};
 
@@ -269,6 +269,11 @@ int main(int argc, char** argv) {
                 (void)std::fprintf(stderr, "Invalid CIDR specification: %s\n", config.cidr_arg.c_str());
                 return 1;
             }
+        } else {
+            // 1.1.1.1 = Cloudflare, note nothing is actually sent as netscan::resolve_egress_interface queries
+            // which network interface the kernel would use to route packets.
+            char const* const cidr_default = "1.1.1.1";
+            netscan::parse_cidr(cidr_default, base_ip, total_hosts);
         }
 
         auto interface = netscan::NetworkInterface::resolve_egress_interface(base_ip, total_hosts);
