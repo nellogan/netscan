@@ -13,12 +13,12 @@
 #include <string>
 
 #include "arp_table.hpp"
+#include "netscan_utils.hpp"
 #include "ping_scanner.hpp"
 #include "tcp_scanner.hpp"
-#include "utils.hpp"
 
 // NOLINTBEGIN(cppcoreguidelines-avoid-non-const-global-variables)
-char const* argp_program_version = "netscan 1.0.0";
+char const* argp_program_version = "netscan 1.1.0";
 char const* argp_program_bug_address = "https://github.com/nellogan/netscan/issues";
 // NOLINTEND(cppcoreguidelines-avoid-non-const-global-variables)
 
@@ -183,13 +183,13 @@ int execute_network_scan(Config const& config) {
             }};
 
         timespec scan_start_time{};
-        clock_gettime(CLOCK_REALTIME, &scan_start_time);  // NOLINT(misc-include-cleaner)
+        clock_gettime(CLOCK_MONOTONIC, &scan_start_time);  // NOLINT(misc-include-cleaner)
 
         netscan::PingScanner scanner(scanner_config);
         auto results = scanner.run();
 
         timespec scan_end_time{};
-        clock_gettime(CLOCK_REALTIME, &scan_end_time);
+        clock_gettime(CLOCK_MONOTONIC, &scan_end_time);
         double const total_scan_time_sec =
             static_cast<double>(scan_end_time.tv_sec - scan_start_time.tv_sec) +
             (static_cast<double>(scan_end_time.tv_nsec - scan_start_time.tv_nsec) / netscan::NANOSECONDS_PER_SECOND_D);
@@ -227,13 +227,13 @@ int execute_network_scan(Config const& config) {
             }};
 
         timespec scan_start_time{};
-        clock_gettime(CLOCK_REALTIME, &scan_start_time);
+        clock_gettime(CLOCK_MONOTONIC, &scan_start_time);
 
         netscan::TcpScanner scanner(scanner_config);
         auto results = scanner.run();
 
         timespec scan_end_time{};
-        clock_gettime(CLOCK_REALTIME, &scan_end_time);
+        clock_gettime(CLOCK_MONOTONIC, &scan_end_time);
         double const total_scan_time_sec =
             static_cast<double>(scan_end_time.tv_sec - scan_start_time.tv_sec) +
             (static_cast<double>(scan_end_time.tv_nsec - scan_start_time.tv_nsec) / netscan::NANOSECONDS_PER_SECOND_D);
@@ -271,7 +271,7 @@ int main(int argc, char** argv) {
             }
         }
 
-        auto interface = netscan::NetworkInterface::fetch(base_ip, total_hosts);
+        auto interface = netscan::NetworkInterface::resolve_egress_interface(base_ip, total_hosts);
 
         if (interface.ip.empty() || interface.network.empty() || interface.broadcast.empty()) {
             (void)std::fprintf(stderr, "Error: Could not determine local network interface.\n");

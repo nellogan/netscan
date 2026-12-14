@@ -13,9 +13,9 @@
 #include <thread>
 
 #include "arp_table.hpp"
+#include "netscan_utils.hpp"
 #include "ping_scanner.hpp"
 #include "tcp_scanner.hpp"
-#include "utils.hpp"
 
 namespace {
 
@@ -263,7 +263,12 @@ int main() {
     test_ping_scanner_integration();
     test_netlink_arp_table();
 
-    netscan::NetworkInterface const interface = netscan::NetworkInterface::fetch(0, 0);
+    constexpr uint32_t default_probe_ip = 0x01010101U;  // 1.1.1.1 // cloudflare
+    //    constexpr uint32_t default_probe_ip = 0x7F000001U;  // 127.0.0.1 (this will be skipped -> IFF_LOOPBACK
+    //    constexpr uint32_t default_probe_ip = 0xC0A80101U;  // 192.168.1.1
+    //    constexpr uint32_t default_probe_ip = 0xAC110001U;  // 172.17.0.1 // docker
+    netscan::NetworkInterface const interface =
+        netscan::NetworkInterface::resolve_egress_interface(default_probe_ip, 1U);
 
     if (interface.ip.empty()) {
         (void)std::fprintf(stderr, "[-] Warning: Could not determine local network INTERFACE.\n");

@@ -14,7 +14,7 @@
 #include <string>
 #include <vector>
 
-#include "utils.hpp"
+#include "netscan_utils.hpp"
 
 namespace netscan {
 
@@ -96,7 +96,7 @@ class PingScanner {
 
     size_t payload_len_{0};
 
-    size_t max_probes_{0};
+    size_t max_inflight_probes_{0};
     uint32_t timeout_ms_{0};
 
     size_t send_batch_size_{0};
@@ -120,7 +120,7 @@ class PingScanner {
 
     std::vector<ProbeInfo> probe_table_;
     std::vector<int> host_to_probe_;
-    std::vector<uint32_t> found_ips_cache_;
+    std::vector<uint8_t> recorded_hosts_;
 
     std::vector<uint8_t> send_packets_;
     std::vector<sockaddr_in> send_addrs_;
